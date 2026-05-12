@@ -64,7 +64,10 @@ from kohakuterrarium.builtins.user_commands import (
     list_builtin_user_commands,
 )
 from kohakuterrarium.llm.profiles import list_all as list_all_presets
-from kohakuterrarium.modules.user_command.base import parse_slash_command
+from kohakuterrarium.modules.user_command.base import (
+    UserCommandContext,
+    parse_slash_command,
+)
 from kohakuterrarium.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -520,6 +523,16 @@ class RichCLIApp(AppOutputMixin):
         self.composer.set_command_context(agent=self.agent)
         self.hint_bar.set_registry(registry)
         self._command_registry = registry
+        # Wire into agent.input so _try_slash_command_text dispatches correctly.
+        # Without this, RichCLIInput.try_user_command() always returns None
+        # (empty _user_commands), causing every slash command to report
+        # "Unknown command" instead of falling through to builtins.
+        if hasattr(self.agent.input, "set_user_commands"):
+            context = UserCommandContext(
+                agent=self.agent,
+                session=getattr(self.agent, "session", None),
+            )
+            self.agent.input.set_user_commands(registry, context)
 
     async def _handle_slash(self, text: str) -> None:
         name, args = parse_slash_command(text)
