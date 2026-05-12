@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import kohakuterrarium.terrarium.channels as _channels
 import kohakuterrarium.terrarium.topology as _topo
+from kohakuterrarium.builtins.cli_rich.input import RichCLIInput
 from kohakuterrarium.session.store import SessionStore
 from kohakuterrarium.terrarium.config import load_terrarium_config
 from kohakuterrarium.terrarium.engine import Terrarium
@@ -142,11 +143,16 @@ async def _run(
                     config_type="terrarium",
                 )
         else:
+            # For --mode cli, defer start so CLIInput's readline() thread is
+            # never spawned. prompt_toolkit must have exclusive stdin ownership
+            # or CPR detection breaks and the user cannot type anything.
+            # RichCLIInput is swapped in below, before engine.start() fires.
             creature = await engine.add_creature(
                 agent_path,
                 llm_override=llm_override,
                 pwd=pwd,
                 is_privileged=True,
+                start=io_mode != "cli",
             )
             focus_creature_id = creature.creature_id
             graph_id = creature.graph_id
@@ -167,6 +173,15 @@ async def _run(
             extra_creatures=extra_creatures,
             extra_channels=extra_channels,
         )
+
+        # For the non-recipe --mode cli path the creature was added with
+        # start=False above. Swap in RichCLIInput now (topology is fully
+        # wired) so the stdin-reading CLIInput thread never starts, then
+        # start the creature. prompt_toolkit's stdin ownership is exclusive.
+        if io_mode == "cli" and not is_recipe:
+            focus_creature = engine.get_creature(focus_creature_id)
+            focus_creature.agent.input = RichCLIInput()
+            await engine.start(focus_creature)
 
         try:
             if io_mode == "cli":
