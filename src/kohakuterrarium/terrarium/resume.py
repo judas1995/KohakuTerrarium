@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kohakuterrarium.modules.input.base import InputModule
 from kohakuterrarium.session.resume import (
     _open_store_with_migration,
     detect_session_type,
@@ -41,6 +42,7 @@ async def resume_into_engine(
     *,
     pwd: str | None = None,
     llm_override: str | None = None,
+    input_module: InputModule | None = None,
 ) -> str:
     """Adopt a saved session into ``engine``.  Returns the graph_id.
 
@@ -52,13 +54,18 @@ async def resume_into_engine(
     ``store`` may be a path-like to a ``.kohakutr`` file or an
     already-open :class:`SessionStore` instance (the path is then
     pulled off ``store.path``).
+
+    ``input_module`` overrides the rebuilt agent's input module before
+    the creature is started. Pass :class:`RichCLIInput` here when
+    resuming under ``--mode cli`` so prompt_toolkit has exclusive stdin
+    ownership (same reason as the ``kt run --mode cli`` fix).
     """
     path = _resolve_store_path(store)
     session_type = detect_session_type(path)
 
     if session_type == "agent":
         return await _resume_agent_into_engine(
-            engine, path, pwd=pwd, llm_override=llm_override
+            engine, path, pwd=pwd, llm_override=llm_override, input_module=input_module
         )
     if session_type == "terrarium":
         return await _resume_terrarium_into_engine(engine, path, pwd=pwd)
@@ -80,6 +87,7 @@ async def _resume_agent_into_engine(
     *,
     pwd: str | None,
     llm_override: str | None,
+    input_module: InputModule | None = None,
 ) -> str:
     """Standalone-agent resume: rebuild Agent, wrap, adopt, attach."""
     # session.resume.resume_agent does the heavy lifting: opens store
@@ -90,6 +98,7 @@ async def _resume_agent_into_engine(
         pwd_override=pwd,
         io_mode=None,
         llm_override=llm_override,
+        input_module=input_module,
     )
     creature_obj = Creature(
         creature_id=_safe_creature_id(agent.config.name),

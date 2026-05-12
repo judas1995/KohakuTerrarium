@@ -118,6 +118,7 @@ class Terrarium:
         *,
         pwd: str | None = None,
         llm_override: str | None = None,
+        input_module=None,
     ) -> "Terrarium":
         """Build a fresh engine and adopt a saved session into it.
 
@@ -126,7 +127,7 @@ class Terrarium:
         engine = cls(pwd=pwd)
         engine._running = True
         await _resume.resume_into_engine(
-            engine, store, pwd=pwd, llm_override=llm_override
+            engine, store, pwd=pwd, llm_override=llm_override, input_module=input_module
         )
         return engine
 

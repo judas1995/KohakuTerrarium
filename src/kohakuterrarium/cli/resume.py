@@ -7,11 +7,13 @@ creature in the resumed graph.
 
 import asyncio
 
+from kohakuterrarium.builtins.cli_rich.input import RichCLIInput
 from kohakuterrarium.cli.run import _resolve_session
 from kohakuterrarium.session.store import SessionStore
 from kohakuterrarium.studio.persistence.resume import announce_migration_if_needed
 from kohakuterrarium.terrarium.engine import Terrarium
 from kohakuterrarium.terrarium.engine_cli import run_engine_with_tui
+from kohakuterrarium.terrarium.engine_rich_cli import run_engine_with_rich_cli
 from kohakuterrarium.utils.logging import (
     configure_utf8_stdio,
     enable_stderr_logging,
@@ -37,13 +39,12 @@ def resume_cli(
     configure_utf8_stdio(log=True)
     set_level(log_level)
 
-    if io_mode in ("cli", "plain"):
-        print(
-            f"Warning: --mode {io_mode} is not yet supported on the engine "
-            "path; using the TUI instead."
-        )
+    if io_mode == "plain":
+        print("Warning: --mode plain is not yet supported; using the TUI instead.")
+        io_mode = None
 
-    if log_stderr == "on":
+    overlay_owns_terminal = io_mode in ("tui", "cli")
+    if log_stderr == "on" or (log_stderr == "auto" and not overlay_owns_terminal):
         enable_stderr_logging(log_level)
 
     path = _resolve_session(query, last=last)
@@ -57,7 +58,7 @@ def resume_cli(
     announce_migration_if_needed(path)
 
     try:
-        return asyncio.run(_run(path, pwd_override, llm_override))
+        return asyncio.run(_run(path, pwd_override, llm_override, io_mode))
     except KeyboardInterrupt:
         print("\nInterrupted")
         return 0
@@ -70,11 +71,15 @@ def resume_cli(
             print(f"  kt resume {path.stem}")
 
 
-async def _run(path, pwd_override, llm_override) -> int:
+async def _run(path, pwd_override, llm_override, io_mode) -> int:
     store = SessionStore(path)
     try:
+        input_module = RichCLIInput() if io_mode == "cli" else None
         engine = await Terrarium.resume(
-            store, pwd=pwd_override, llm_override=llm_override
+            store,
+            pwd=pwd_override,
+            llm_override=llm_override,
+            input_module=input_module,
         )
         async with engine:
             graph_id = next(iter(engine._topology.graphs.keys()), None)
@@ -82,7 +87,10 @@ async def _run(path, pwd_override, llm_override) -> int:
                 print("Resume produced no graphs; session is empty.")
                 return 1
             focus = _pick_focus(engine, graph_id)
-            await run_engine_with_tui(engine, focus, store)
+            if io_mode == "cli":
+                await run_engine_with_rich_cli(engine, focus, store)
+            else:
+                await run_engine_with_tui(engine, focus, store)
             return 0
     finally:
         store.close()
