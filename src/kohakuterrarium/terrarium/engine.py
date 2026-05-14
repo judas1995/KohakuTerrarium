@@ -288,6 +288,7 @@ class Terrarium:
         # Drop the environment if its graph went away.
         if old_gid not in self._topology.graphs:
             self._environments.pop(old_gid, None)
+            self._session_stores.pop(old_gid, None)
         self._emit(
             EngineEvent(
                 kind=EventKind.CREATURE_STOPPED,
@@ -561,6 +562,23 @@ class Terrarium:
                     await c.stop()
                 except Exception as e:  # pragma: no cover - defensive
                     _shutdown_log_warning(c.creature_id, str(e))
+        for c in list(self._creatures.values()):
+            detach = getattr(c.agent, "detach_session_store", None)
+            if callable(detach):
+                try:
+                    detach()
+                except Exception as e:  # pragma: no cover - defensive
+                    _shutdown_log_warning(c.creature_id, str(e))
+        for gid, store in list(self._session_stores.items()):
+            try:
+                store.close(update_status=False)
+            except Exception as e:  # pragma: no cover - defensive
+                _logger.warning(
+                    "Session store close failed during shutdown",
+                    graph_id=gid,
+                    error=str(e),
+                )
+        self._session_stores.clear()
         self._running = False
 
     # ------------------------------------------------------------------

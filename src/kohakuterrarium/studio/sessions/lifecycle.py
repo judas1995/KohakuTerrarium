@@ -365,6 +365,50 @@ def rename_creature(engine: Terrarium, creature_id: str, name: str) -> dict:
     return creature.get_status()
 
 
+def _cleanup_session_store(engine: Terrarium, session_id: str) -> None:
+    """Detach, close, and remove the SessionStore for ``session_id``.
+
+    SessionStore.close() alone does not immediately free every underlying
+    SQLite handle; the object must also become unreachable so Python can
+    drop the Rust proxy. Clearing both the studio-side and engine-side
+    references, plus every creature's attached references, lets GC reclaim
+    the store promptly instead of leaking ~19 fds per stopped session.
+    """
+    store = _session_stores.pop(session_id, None)
+    engine_store = engine._session_stores.pop(session_id, None)
+    target = store or engine_store
+    if target is None:
+        return
+    for creature in list(engine.list_creatures()):
+        if getattr(creature, "graph_id", None) != session_id:
+            continue
+        detach = getattr(creature.agent, "detach_session_store", None)
+        if callable(detach):
+            detach()
+            continue
+        if hasattr(creature.agent, "session_store"):
+            creature.agent.session_store = None
+    if store is not None and engine_store is not None and store is not engine_store:
+        try:
+            engine_store.close(update_status=False)
+        except Exception as e:
+            logger.debug(
+                "Secondary engine SessionStore close failed",
+                session_id=session_id,
+                error=str(e),
+                exc_info=True,
+            )
+    try:
+        target.close(update_status=False)
+    except Exception as e:
+        logger.debug(
+            "SessionStore close failed",
+            session_id=session_id,
+            error=str(e),
+            exc_info=True,
+        )
+
+
 async def stop_session(engine: Terrarium, session_id: str) -> None:
     """Stop every creature in the session and drop the graph + metadata."""
     graph = None
@@ -375,6 +419,21 @@ async def stop_session(engine: Terrarium, session_id: str) -> None:
     if graph is None:
         raise KeyError(f"session {session_id!r} not found")
 
+    store = _session_stores.get(session_id) or engine._session_stores.get(session_id)
+    creatures_to_detach = []
+    if store is not None:
+        for cid in list(graph.creature_ids):
+            try:
+                creatures_to_detach.append(engine.get_creature(cid))
+            except KeyError:
+                continue
+        for creature in creatures_to_detach:
+            detach = getattr(creature.agent, "detach_session_store", None)
+            if callable(detach):
+                detach()
+            elif hasattr(creature.agent, "session_store"):
+                creature.agent.session_store = None
+
     # Stop and remove every creature in the graph.  The engine drops
     # the graph automatically once the last creature leaves.
     for cid in list(graph.creature_ids):
@@ -384,7 +443,7 @@ async def stop_session(engine: Terrarium, session_id: str) -> None:
             pass
 
     _meta.pop(session_id, None)
-    _session_stores.pop(session_id, None)
+    _cleanup_session_store(engine, session_id)
     logger.info("Session stopped", session_id=session_id)
 
 

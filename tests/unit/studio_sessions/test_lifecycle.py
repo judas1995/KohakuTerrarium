@@ -13,6 +13,8 @@ branch — for that we monkey-patch ``Terrarium.add_creature`` to bypass
 real config loading.
 """
 
+import gc
+import os
 from pathlib import Path
 from typing import Any
 
@@ -497,6 +499,43 @@ class TestSessionQuery:
             await lifecycle.stop_session(engine, sid)
             assert "alice" not in engine
             assert lifecycle.get_session_meta(sid) == {}
+            assert sid not in engine._session_stores
+        finally:
+            await engine.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_stop_session_closes_and_releases_store(self, tmp_path, patched_add_creature):
+        engine = Terrarium()
+        try:
+            session = await lifecycle.start_creature(
+                engine,
+                config_path="/tmp/perf_triage_agent_ui",
+                pwd=str(tmp_path),
+            )
+            sid = session.session_id
+            store = lifecycle.get_session_store(sid)
+            assert store is not None
+            store_path = store.path
+
+            def _fd_count() -> int:
+                proc_fd = "/proc/self/fd"
+                count = 0
+                for fd in os.listdir(proc_fd):
+                    try:
+                        target = os.readlink(f"{proc_fd}/{fd}")
+                    except OSError:
+                        continue
+                    if store_path in target:
+                        count += 1
+                return count
+
+            assert _fd_count() > 0
+            await lifecycle.stop_session(engine, sid)
+            del store
+            gc.collect()
+            assert _fd_count() == 0
+            assert sid not in engine._session_stores
+            assert lifecycle.get_session_store(sid) is None
         finally:
             await engine.shutdown()
 

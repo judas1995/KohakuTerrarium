@@ -156,6 +156,7 @@ class Agent(
         # Session persistence (set externally via attach_session_store)
         self.session_store: Any = None
         self._session_output: Any = None
+        self._callback_outputs: list[tuple[Any, Any]] = []
         self._pending_resume_events: list[dict] | None = None
 
         # Interrupt: flag + task reference for immediate cancellation
@@ -861,6 +862,34 @@ class Agent(
         wire_plugin_hook_timing(self)
         logger.debug("Session store attached", agent=self.config.name)
 
+    def detach_session_store(self) -> None:
+        """Detach the currently attached SessionStore and drop strong refs."""
+        store = self.session_store
+        if self._session_output is not None:
+            try:
+                self.output_router.remove_secondary(self._session_output)
+            except Exception as e:
+                logger.debug(
+                    "Session output removal failed",
+                    agent=self.config.name,
+                    error=str(e),
+                    exc_info=True,
+                )
+            self._session_output = None
+        self.session_store = None
+        if hasattr(self, "controller") and self.controller is not None:
+            self.controller.session_store = None
+        if hasattr(self, "subagent_manager"):
+            self.subagent_manager._session_store = None
+        self.trigger_manager._session_store = None
+        if self.compact_manager:
+            self.compact_manager._session_store = None
+        logger.debug(
+            "Session store detached",
+            agent=self.config.name,
+            path=getattr(store, "path", ""),
+        )
+
     # Wave F attach / detach — implementation in
     # ``kohakuterrarium.session.attachment_service``; thin wrappers here
     # to keep this file under the 1000-line hard cap.
@@ -905,6 +934,25 @@ class Agent(
             self.output_router.default_output = callback_output
         else:
             self.output_router.add_secondary(callback_output)
+            self._callback_outputs.append((handler, callback_output))
+
+    def remove_output_handler(self, handler: Any) -> None:
+        """Remove secondary callback outputs previously added for ``handler``."""
+        kept: list[tuple[Any, Any]] = []
+        for registered, output in self._callback_outputs:
+            if registered is handler:
+                try:
+                    self.output_router.remove_secondary(output)
+                except Exception as e:
+                    logger.debug(
+                        "Callback output removal failed",
+                        agent=self.config.name,
+                        error=str(e),
+                        exc_info=True,
+                    )
+                continue
+            kept.append((registered, output))
+        self._callback_outputs = kept
 
     # =========================================================================
     # Hot-plug API

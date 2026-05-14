@@ -76,6 +76,7 @@ class Creature:
     _output_queue: "asyncio.Queue[str | None] | None" = None
     _running: bool = False
     _chat_handler_installed: bool = False
+    _chat_output_handler: Any = None
     # Background task driving the agent's configured input module.
     # Spawned in ``start`` and reaped in ``stop`` — see ``start`` for
     # why this lives at the creature layer rather than inside Agent.
@@ -151,6 +152,13 @@ class Creature:
         # background loop exit on its own.
         await self.agent.stop()
         await self._reap_input_task()
+        if self._chat_handler_installed:
+            remove = getattr(self.agent, "remove_output_handler", None)
+            if callable(remove) and self._chat_output_handler is not None:
+                remove(self._chat_output_handler)
+        self._output_queue = None
+        self._chat_handler_installed = False
+        self._chat_output_handler = None
         logger.info(
             "Creature stopped", creature_id=self.creature_id, creature_name=self.name
         )
@@ -243,7 +251,8 @@ class Creature:
         if self._output_queue is None:
             self._output_queue = asyncio.Queue()
         if not self._chat_handler_installed:
-            self.agent.set_output_handler(self._on_output_chunk)
+            self._chat_output_handler = self._on_output_chunk
+            self.agent.set_output_handler(self._chat_output_handler)
             self._chat_handler_installed = True
 
     def _on_output_chunk(self, text: str) -> None:
